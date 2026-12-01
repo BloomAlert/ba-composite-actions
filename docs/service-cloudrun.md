@@ -1,6 +1,6 @@
 # Service reusable workflow
 
-`.github/workflows/service-cloudrun.yaml` is CI/CD for the Python Cloud Run services (ba-infra#47). The `build-docker` / `deploy-cloudrun` composites stay as they are for their `@main` callers.
+`.github/workflows/service-cloudrun.yaml` is CI/CD for the Python Cloud Run services (ba-infra#47).
 
 | event | runs |
 |---|---|
