@@ -86,6 +86,13 @@ jobs:
       - name: Format
         run: uv run --frozen ruff format --check .
 
+      # warn-only: runs when the repo has pyrefly in its dev deps; failures show as a warning, never fail CI
+      - name: Pyrefly (warn-only)
+        continue-on-error: true
+        run: |
+          grep -q pyrefly pyproject.toml || { echo "pyrefly not in pyproject.toml, skipping"; exit 0; }
+          uv run --frozen pyrefly check
+
       - name: Test
         run: uv run --frozen pytest -q
 
