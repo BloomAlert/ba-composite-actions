@@ -4,7 +4,7 @@
 
 | event | runs |
 |---|---|
-| `pull_request` | `test` (ruff check, ruff format --check, warn-only pyrefly, pytest), then `build` without push |
+| `pull_request` | `test` (ruff check, ruff format --check, pyrefly check if configured, pytest; all blocking), then `build` without push |
 | `push` / `workflow_dispatch` on `staging` or `prod` | `test` → `build` (push `:<github.sha>`) → `deploy` |
 
 - Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_WRITER_SA` (test + build) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key.
@@ -12,7 +12,7 @@
 - The AR repo, the image and the Cloud Run service are all named `<repo>-<environment>`.
 - `${NAME}` in `cloudrun-flags` / `cloudrun-env-vars` resolves from the environment's GitHub vars, because a caller job cannot read environment vars. A name with no var fails the deploy before it starts.
 - `deploy` runs one at a time per repo and environment. Each job has a timeout, and every action is pinned by SHA.
-- Pyrefly is warn-only (`continue-on-error`) and skipped unless `pyproject.toml` mentions `pyrefly`; add it to the repo's dev group and commit `uv.lock` to opt in.
+- `ruff check` and `ruff format --check` always run and fail the job. `uv run --frozen pyrefly check` runs and fails the job when `pyproject.toml` mentions `pyrefly`, otherwise it is skipped; add it to the repo's dev group and commit `uv.lock` to opt in, with zero errors first (prefer fixing over `# pyrefly: ignore`). Pyrefly is a type checker only; ruff is the linter/formatter.
 - The check to require in a ruleset is `<caller job id> / test` (for example `cicd / test`).
 
 ## Caller
