@@ -86,6 +86,12 @@ jobs:
       - name: Format
         run: uv run --frozen ruff format --check .
 
+      # blocking type check, only when the repo has pyrefly in its dev deps (pyrefly has no lint/format mode; ruff covers those)
+      - name: Pyrefly
+        run: |
+          grep -q pyrefly pyproject.toml || { echo "pyrefly not in pyproject.toml, skipping"; exit 0; }
+          uv run --frozen pyrefly check
+
       - name: Test
         run: uv run --frozen pytest -q
 
