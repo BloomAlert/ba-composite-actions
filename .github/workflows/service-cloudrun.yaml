@@ -37,7 +37,7 @@ on:
 permissions: {}
 
 env:
-  UV_VERSION: "0.13.6" # keep equal to the services' Dockerfile uv
+  UV_VERSION: "0.13.10" # Must match the uv image tag in service Dockerfiles (FROM ghcr.io/astral-sh/uv:<ver>@sha256 AS uv); bump both together.
 
 jobs:
   test:
