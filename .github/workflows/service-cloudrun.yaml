@@ -65,6 +65,36 @@ jobs:
         with:
           persist-credentials: false
 
+      # Dependency-confusion guard: PyPI has an unrelated "bloompy". Every uv.lock with bloompy
+      # must take it from our Artifact Registry with sha256 hashes, pinned in the sibling pyproject.toml.
+      - name: bloompy must resolve from Artifact Registry
+        shell: python3 {0}
+        run: |
+          import os, sys, tomllib
+          AR = "https://us-west2-python.pkg.dev/ba-basic/bloompy/simple/"
+          bad = []
+          for root, dirs, files in os.walk("."):
+              dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+              if "uv.lock" not in files:
+                  continue
+              lock = os.path.join(root, "uv.lock")
+              with open(lock, "rb") as f:
+                  pkgs = [p for p in tomllib.load(f).get("package", []) if p["name"] == "bloompy"]
+              if not pkgs:
+                  continue
+              for p in pkgs:
+                  dists = ([p["sdist"]] if "sdist" in p else []) + p.get("wheels", [])
+                  if p.get("source", {}).get("registry") != AR:
+                      bad.append(f"{lock}: bloompy {p['version']} source is {p.get('source')}, expected registry {AR}")
+                  if not dists or not all(d.get("hash", "").startswith("sha256:") for d in dists):
+                      bad.append(f"{lock}: bloompy {p['version']} has a distribution without a sha256 hash")
+              with open(os.path.join(root, "pyproject.toml"), "rb") as f:
+                  src = tomllib.load(f).get("tool", {}).get("uv", {}).get("sources", {}).get("bloompy")
+              if src != {"index": "private-registry"}:
+                  bad.append(f'{root}/pyproject.toml: needs [tool.uv.sources] bloompy = {{ index = "private-registry" }} (got {src})')
+          print("\n".join(bad) or "OK: bloompy resolves from Artifact Registry with sha256 hashes")
+          sys.exit(1 if bad else 0)
+
       # bloompy comes from Artifact Registry through keyring, as in the Dockerfiles
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:

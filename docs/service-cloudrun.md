@@ -9,6 +9,7 @@
 
 - Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_WRITER_SA` (test + build) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key.
 - bloompy: the test job uses keyring with the WIF credentials. The build passes the WIF credentials file as the BuildKit secret `gar_service_account`, so existing Dockerfiles that `cp /run/secrets/gar_service_account` work unchanged.
+- `test` first fails if any `uv.lock` containing bloompy does not take it from `https://us-west2-python.pkg.dev/ba-basic/bloompy/simple/` with sha256 hashes, or its `pyproject.toml` lacks `[tool.uv.sources] bloompy = { index = "private-registry" }` (PyPI has an unrelated `bloompy`; dependency-confusion guard).
 - The AR repo, the image and the Cloud Run service are all named `<repo>-<environment>`.
 - `${NAME}` in `cloudrun-flags` / `cloudrun-env-vars` resolves from the environment's GitHub vars, because a caller job cannot read environment vars. A name with no var fails the deploy before it starts.
 - `deploy` runs one at a time per repo and environment. Each job has a timeout, and every action is pinned by SHA.
