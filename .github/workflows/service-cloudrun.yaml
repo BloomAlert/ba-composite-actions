@@ -211,6 +211,7 @@ jobs:
           ENV_VARS: ${{ inputs.cloudrun-env-vars }}
           ENVIRONMENT: ${{ inputs.environment }}
         run: |
+          # shellcheck disable=SC2153 # FLAGS/ENV_VARS are the env inputs; flags/env_vars are derived
           # only ${NAME} of a defined var is replaced; anything left is a missing var, so fail before deploying
           eval "$(jq -r 'to_entries[] | "export \(.key)=\(.value | @sh)"' <<<"$VARS")"
           names=$(jq -r 'keys | map("${" + . + "}") | join(" ")' <<<"$VARS")
