@@ -77,4 +77,6 @@ jobs:
           ARGS: ${{ steps.ref.outputs.args }}
           WARN: ${{ inputs.warn && '--warn' || '' }}
         # ARGS/WARN unquoted on purpose: empty or space-separated flags
-        run: python3 "$SCRIPT" repo $ARGS $WARN
+        run: |
+          # shellcheck disable=SC2086
+          python3 "$SCRIPT" repo $ARGS $WARN
