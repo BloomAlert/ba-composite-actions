@@ -7,7 +7,7 @@
 | `pull_request` | `test` (ruff check, ruff format --check, pyrefly check if configured, pytest; all blocking), then `build` without push |
 | `push` / `workflow_dispatch` on `staging` or `prod` | `test` → `build` (push `:<github.sha>`) → `deploy` |
 
-- Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_WRITER_SA` (test + build) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key.
+- Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_READER_SA` (test, and build on `pull_request`; read-only on bloompy), `GCP_ARTIFACT_REGISTRY_WRITER_SA` (build on push) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key. A caller that lists its secrets (instead of `inherit`) must add `GCP_ARTIFACT_REGISTRY_READER_SA`; without it, test and PR build fall back to the writer SA.
 - bloompy: the test job uses keyring with the WIF credentials. The build passes the WIF credentials file as the BuildKit secret `gar_service_account`, so existing Dockerfiles that `cp /run/secrets/gar_service_account` work unchanged.
 - `test` first fails if any `uv.lock` containing bloompy does not take it from `https://us-west2-python.pkg.dev/ba-basic/bloompy/simple/` with sha256 hashes, or its `pyproject.toml` lacks `[tool.uv.sources] bloompy = { index = "private-registry" }` (PyPI has an unrelated `bloompy`; dependency-confusion guard).
 - The AR repo, the image and the Cloud Run service are all named `<repo>-<environment>`.
