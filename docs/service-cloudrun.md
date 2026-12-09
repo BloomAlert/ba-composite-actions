@@ -13,6 +13,7 @@
 - The AR repo, the image and the Cloud Run service are all named `<repo>-<environment>`.
 - `${NAME}` in `cloudrun-flags` / `cloudrun-env-vars` resolves from the environment's GitHub vars, because a caller job cannot read environment vars. A name with no var fails the deploy before it starts.
 - `deploy` runs one at a time per repo and environment. Each job has a timeout, and every action is pinned by SHA.
+- **No silent rollback (#40):** `deploy` fails when `github.sha` is an ancestor of the commit the live revision runs (its image tag; GitHub compare status `behind`), so re-running an older run can't roll the service back. Rewritten history or a failed compare only warns. A new service, the same commit or an image not tagged with a commit deploys as usual. To roll back, push a revert commit. The deploy SA needs `run.services.list` (in `roles/run.developer`).
 - `ruff check` and `ruff format --check` always run and fail the job. `uv run --frozen pyrefly check` runs and fails the job when `pyproject.toml` mentions `pyrefly`, otherwise it is skipped; add it to the repo's dev group and commit `uv.lock` to opt in, with zero errors first (prefer fixing over `# pyrefly: ignore`). Pyrefly is a type checker only; ruff is the linter/formatter.
 - The check to require in a ruleset is `<caller job id> / test` (for example `cicd / test`).
 

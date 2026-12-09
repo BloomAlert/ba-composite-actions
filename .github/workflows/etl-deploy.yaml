@@ -104,6 +104,7 @@ jobs:
       - name: Render plan
         env:
           ENVIRONMENT: ${{ inputs.environment }}
+          DECL: ${{ inputs.declaration }}
           SHA: ${{ github.sha }}
           CI_DIR: ${{ github.workspace }}/.etl-ci
           VARS_JSON: ${{ toJSON(vars) }}
@@ -116,13 +117,9 @@ jobs:
       - name: Apply
         if: ${{ !inputs.dry_run }}
         env:
-          ENVIRONMENT: ${{ inputs.environment }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # no silent rollback: a re-run of an older commit must not overwrite a newer deploy
-          HEAD=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ENVIRONMENT" --jq .sha)
-          [[ "$HEAD" == "$GITHUB_SHA" ]] \
-            || { echo "::error::$ENVIRONMENT is at $HEAD, this run is $GITHUB_SHA; refusing to deploy an older commit"; exit 1; }
+          # the plan's first step refuses a rollback (#40): this commit must contain what the live job runs
           ETL_OUT="$RUNNER_TEMP/etl" bash "$RUNNER_TEMP/plan.sh"
 
   # RUN-06: names only, no environment (repo-level vars), read-only SA; never writes

@@ -3,7 +3,7 @@
 
     render.py deploy|drift DECL_JSON LIVE_JSON
 
-Env: ENVIRONMENT, REPO, SHA, CI_DIR, ETL_OUT, VARS_JSON, SECRETS_JSON (GitHub `vars`/`secrets`).
+Env: ENVIRONMENT, REPO, DECL, SHA, CI_DIR, ETL_OUT, VARS_JSON, SECRETS_JSON (GitHub `vars`/`secrets`).
 Job `env` resolves from vars only; `secrets:` become --set-secrets refs to existing Secret Manager secrets.
 deploy -> prints a bash script and writes its value files to $ETL_OUT (nothing runs here; no secret
 value is ever printed). drift -> prints drift, exit 1 if any (names only, no values needed).
@@ -64,7 +64,11 @@ def heartbeat_window(decl):
     return min(max(min(windows), 3600), 90000)
 
 
-def plan(decl, env, repo, sha, ci_dir, vars_, secrets, live, mode):
+def label(text):
+    return re.sub(r"[^a-z0-9_-]", "_", text.lower())[:63]
+
+
+def plan(decl, env, repo, decl_path, sha, ci_dir, vars_, secrets, live, mode):
     if "instances" not in decl:  # a typo'd key must not read as "no instances" and pause every scheduler
         die("instances is required (`instances: []` for a flow with no scheduler)")
     decl["instances"] = decl["instances"] or []  # `instances:` left empty is null
@@ -140,14 +144,25 @@ def plan(decl, env, repo, sha, ci_dir, vars_, secrets, live, mode):
         if t not in replaced["workflows"] | {wf_name}:
             die(f"replaces {n}, but it targets workflow {t}, which this flow neither owns nor replaces")
 
+    # #33: workflows carry this flow's identity as labels, so a rename without `replaces` (or a revert of
+    # one) still finds the old workflow, its job and its schedulers. env too: staging and prod share a project.
+    wf_labels = {"etl-repo": label(repo), "etl-declaration": label(decl_path), "etl-env": env}
+    moved = {n for n, w in live_names["workflows"].items()
+             if n != wf_name and n not in replaced["workflows"] and wf_labels.items() <= (w.get("labels") or {}).items()}
+    moved_jobs = {live_names["workflows"][n].get("job") for n in moved} & live_names["jobs"].keys()
+    moved_jobs -= {job_name} | replaced["jobs"]
+
     orphans = [(k, n, live_names[k][n].get("state", "")) for k in KINDS for n in sorted(replaced[k])]
+    orphans += [("workflows", n, "") for n in sorted(moved)] + [("jobs", n, "") for n in sorted(moved_jobs)]
     orphans += [("schedulers", n, r.get("state", "")) for n, r in sorted(live_names["schedulers"].items())
-                if target(r) == wf_name and n not in declared["schedulers"] and n not in replaced["schedulers"]]
+                if target(r) in moved | {wf_name} and n not in declared["schedulers"] and n not in replaced["schedulers"]]
 
     window = heartbeat_window(decl)
     metric = f"etl-heartbeat-{job_name}"
-    if not window:  # opted out: a leftover policy would fire forever (missing data = breach)
-        orphans += [(k, metric, "") for k in ("metrics", "policies") if metric in live_names[k]]
+    # a job that no longer runs (replaced, renamed, or opted out) leaves a policy that fires forever (missing data = breach)
+    gone = sorted(replaced["jobs"] | moved_jobs) + ([] if window else [job_name])
+    orphans += [(k, f"etl-heartbeat-{j}", "") for j in gone for k in ("metrics", "policies")
+                if f"etl-heartbeat-{j}" in live_names[k]]
 
     if mode == "drift":
         missing = [f"{k}/{n}" for k in KINDS for n in sorted(declared[k]) if n not in live_names[k]]
@@ -201,8 +216,24 @@ def plan(decl, env, repo, sha, ci_dir, vars_, secrets, live, mode):
     files = {"job-env.yaml": {k: str(v) for k, v in job_env.items()},
              "workflow-env.yaml": {k: str(v) for k, v in wf_env.items()}}
 
-    cmds = [
-        'source "$ETL_OUT/secrets.env"',
+    cmds = ['source "$ETL_OUT/secrets.env"']
+    # #40 no silent rollback: refuse when this commit is an ancestor of the one the live job runs (a re-run of
+    # an old run); a newer commit that skipped this flow through `paths:` filters is fine. Rewritten history
+    # or an API error only warns: they must not block every future deploy.
+    live_sha = (live_names["jobs"].get(job_name, {}).get("image") or "").rpartition(":")[2]
+    if re.fullmatch(r"[0-9a-f]{40}", live_sha) and live_sha != sha:
+        cmds.append(
+            f'rollback=$(gh api "repos/$GITHUB_REPOSITORY/compare/{live_sha}...{sha}" --jq .status || true)\n'
+            'case "$rollback" in\n'
+            '  ahead) ;;\n'
+            f'  behind) echo "::error::{job_name} runs {live_sha}, newer than {sha} (re-run of an older run?);'
+            ' refusing to roll back. Push a revert commit to roll back."; exit 1 ;;\n'
+            f'  *) echo "::warning::rollback check: {sha} vs live {live_sha} is \'$rollback\', deploying anyway" ;;\n'
+            'esac')
+    if nxt and f"{nxt}-{env}" not in live_names["workflows"]:  # the workflow would fail every run after its job succeeds
+        cmds.append("echo " + q(f"::warning::next workflow {nxt}-{env} does not exist yet; deploy that flow, or every"
+                                f" {wf_name} run fails after its job succeeds"))
+    cmds += [
         (f"# {upsert('jobs', job_name)}\ngcloud run jobs deploy {job_name} --project={project} --region={region}"
         f" --image={q(image)} --service-account={token(job['service_account_var'])} --cpu={job['cpu']}"
         f" --memory={job['memory']} --task-timeout={timeout}s --max-retries=0 --args='' --command='' --quiet"
@@ -214,7 +245,8 @@ def plan(decl, env, repo, sha, ci_dir, vars_, secrets, live, mode):
         (f"# {upsert('workflows', wf_name)}\ngcloud workflows deploy {wf_name} --project={project}"
         f" --location={region} --source={q(ci_dir + '/etl/workflow.yaml')}"
         f" --service-account={token('GCP_WORKFLOW_SERVICE_ACCOUNT')} --quiet"
-        ' --env-vars-file="$ETL_OUT/workflow-env.yaml"'),
+        ' --env-vars-file="$ETL_OUT/workflow-env.yaml"'
+        f" --labels={q(','.join(f'{k}={v}' for k, v in wf_labels.items()))}"),
     ]
     # RUN-04: pause old schedulers before creating new ones, so a failed create (set -e) can't leave both
     # ENABLED and run twice; a missed tick is recoverable, duplicate rows aren't. Deleting is manual.
@@ -234,6 +266,9 @@ def plan(decl, env, repo, sha, ci_dir, vars_, secrets, live, mode):
             f" --message-body={q(body)} --attempt-deadline=10m"
             f" --oauth-service-account-email={token('GCP_SCHEDULER_SERVICE_ACCOUNT')}"  # only flows with a scheduler
             f" --{'update-' if action == 'update' else ''}headers=Content-Type=application/json")
+        if live_names["schedulers"].get(sched, {}).get("state") == "PAUSED":  # never auto-resumed: may be on purpose
+            cmds.append("echo " + q(f"::warning::scheduler {sched} is PAUSED and deploys never resume it; if that is not"
+                                    f" on purpose: gcloud scheduler jobs resume {sched} --location={region} --project={project}"))
 
     # ALERT-03 heartbeat: successful executions of this job. A new policy is snoozed for its first window,
     # so a brand-new metric with no data yet can't fire a false alert (#24)
@@ -299,7 +334,7 @@ def main():
     e = os.environ
     if e["ENVIRONMENT"] not in ("staging", "prod"):
         die(f"environment must be staging|prod, got {e['ENVIRONMENT']!r}")
-    p = plan(decl, e["ENVIRONMENT"], e["REPO"], e.get("SHA", ""), e.get("CI_DIR", ""),
+    p = plan(decl, e["ENVIRONMENT"], e["REPO"], e["DECL"], e.get("SHA", ""), e.get("CI_DIR", ""),
              json.loads(e.get("VARS_JSON") or "{}"), json.loads(e.get("SECRETS_JSON") or "{}"), live, mode)
 
     if mode == "drift":

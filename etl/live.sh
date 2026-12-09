@@ -15,7 +15,7 @@ jq -n \
   --argjson jobs "$(gcloud run jobs list --project="$P" --region="$R" --format=json \
     | jq '[.[] | {name: .metadata.name, image: .spec.template.spec.template.spec.containers[0].image}]')" \
   --argjson workflows "$(gcloud workflows list --project="$P" --location="$R" --format=json \
-    | jq '[.[] | {name: (.name | split("/") | last)}]')" \
+    | jq '[.[] | {name: (.name | split("/") | last), labels, job: .userEnvVars.JOB_NAME}]')" \
   --argjson schedulers "$(gcloud scheduler jobs list --project="$P" --location="$R" --format=json \
     | jq '[.[] | {name: (.name | split("/") | last), state, uri: .httpTarget.uri}]')" \
   --argjson metrics "$(gcloud logging metrics list --project="$P" --filter='name:etl-heartbeat-' --format=json \
