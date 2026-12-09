@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Bumps the SHA-pinned actions in .github/workflows; callers then bump their pin of this repo
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      github-actions-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
