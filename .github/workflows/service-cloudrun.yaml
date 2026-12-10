@@ -112,6 +112,7 @@ jobs:
       - name: Install dependencies
         run: |
           uv tool install keyring==25.7.0 --with keyrings.google-artifactregistry-auth==1.1.2
+          uv lock --check
           uv sync --frozen
 
       - name: Lint
@@ -185,7 +186,6 @@ jobs:
           context: src
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.image }}
-          build-args: index_url=${{ vars.BLOOMPY_GAR_PATH }}
           # short-lived WIF credentials file (no JSON key) for the Dockerfiles' bloompy keyring install
           secret-files: gar_service_account=${{ steps.auth.outputs.credentials_file_path }}
           cache-from: type=gha
@@ -214,7 +214,9 @@ jobs:
           # only ${NAME} of a defined var is replaced; anything left is a missing var, so fail before deploying
           eval "$(jq -r 'to_entries[] | "export \(.key)=\(.value | @sh)"' <<<"$VARS")"
           names=$(jq -r 'keys | map("${" + . + "}") | join(" ")' <<<"$VARS")
+          # shellcheck disable=SC2153 # FLAGS/ENV_VARS are the env inputs
           flags=$(envsubst "$names" <<<"$FLAGS")
+          # shellcheck disable=SC2153
           env_vars=$(envsubst "$names" <<<"$ENV_VARS")
           # shellcheck disable=SC2016 # the literal ${NAME} is the pattern
           if left=$(grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' <<<"$flags$env_vars"); then

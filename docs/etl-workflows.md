@@ -1,6 +1,6 @@
 # ETL reusable workflows
 
-`etl-build.yaml` and `etl-deploy.yaml` build and run the `etl-*` fleet's Cloud Run jobs (etl-template #47 CI, #50 RUN, #52 ALERT). `etl-conformance.yaml` checks a repo against the ETL standard (CI-06). The composite actions in this repo are a separate thing, and their `@main` callers are unaffected.
+`etl-build.yaml` and `etl-deploy.yaml` build and run the `etl-*` fleet's Cloud Run jobs (etl-template #47 CI, #50 RUN, #52 ALERT). `etl-conformance.yaml` checks a repo against the ETL standard (CI-06).
 
 - Pin both workflows by full SHA with a `# vX.Y.Z` comment (CI-04/05).
 - Examples are in [`examples/`](examples/):
