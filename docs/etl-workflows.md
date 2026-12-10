@@ -127,8 +127,9 @@ Scheduler (per instance) ── POST …/workflows/<wf>/executions
 Workflow etl/workflow.yaml (generic, one per flow)
    input not {args?, labels?, chain?, retry?} or wrong types → ba-ops-notify job_failed (execution null), then raise
    for attempt in 1..min(retry ?? RETRY_COUNT, RETRY_COUNT)+1:  jobs.run(JOB_NAME, containerOverrides[0].args = args)
-      failure, attempts left → WARNING log (attempt n/max, execution, exit code), sleep RETRY_BACKOFF_SECONDS
-   all attempts failed → ba-ops-notify job_failed (last attempt's exit code/class, attempt max/max), then raise
+      exit 2 (config) → stop retrying now
+      other failure, attempts left → WARNING log (attempt n/max, execution, exit code), sleep RETRY_BACKOFF_SECONDS
+   failed → ba-ops-notify job_failed (last attempt's exit code/class, attempt n/max), then raise
    success → ba-ops-notify job_succeeded; then, if NEXT_WORKFLOW and chain, executions.create(same argument, same labels)
 ```
 
@@ -142,6 +143,7 @@ Workflow etl/workflow.yaml (generic, one per flow)
     - `exit_code`: on failure, the first task's `lastAttemptResult.exitCode`; `0` on success
     - `exit_class`: APP-05 classes (0 ok, 1 bug, 2 config, 3 transient source, else unknown)
     - `execution`, `attempt`, `args`
+  - **Exit 2 is not retried** (D6): a config error can't fix itself, so it alerts after one attempt instead of `RETRY_COUNT` × `RETRY_BACKOFF_SECONDS` later. The code is read from the Cloud Run error message (`… failed with exit code: 2 and message: …`). Exit 1 and anything else still retry until etl-template#47 closes the classification gaps.
   - **One `job_failed` per run** (last attempt only; earlier failures log a WARNING). A run that recovers by retrying sends only `job_succeeded`, so it stays silent in Slack unless a failure thread already exists.
   - Notifying is **fail-soft**: a notifier error is logged and never fails the workflow.
 - **Input is validated** before the job runs (#21): it must be a JSON object with only the keys `args` (list of strings), `labels` (object), `chain` (bool) and `retry`. Anything else, e.g. `{"start_dt": …}` or `"args": "--x"`, sends `job_failed` and fails the execution with no job run, instead of silently running the job's default window. All keys are optional: no `--data`, `{}` or no `args` still run the job with its defaults.
@@ -157,20 +159,23 @@ Workflow etl/workflow.yaml (generic, one per flow)
 
 ## Deploy steps (`dry_run` prints them only)
 
-`etl/live.sh` takes a read-only snapshot of jobs, workflows, schedulers, `etl-heartbeat-*` metrics and policies, and which of the declaration's `secrets:` exist. `etl/render.py` turns the declaration plus that snapshot into a bash plan, where each resource is a `create` or an `update`:
+`etl/live.sh` takes a read-only snapshot of jobs, workflows (with labels and `JOB_NAME`), schedulers, `etl-heartbeat-*` metrics and policies, and which of the declaration's `secrets:` exist. `etl/render.py` turns the declaration plus that snapshot into a bash plan, where each resource is a `create` or an `update`:
 
+0. **No silent rollback (#40):** when the live job runs an image tagged with another commit, the plan first compares it with `github.sha` (GitHub compare) and fails if `github.sha` is an ancestor (`behind`): a re-run of an older run can't roll the flow back. A newer commit that skipped this flow through `paths:` filters deploys fine (this replaces the old "branch HEAD == github.sha" check, which failed those). Rewritten history or a failed compare only warns. To roll back, push a revert commit.
+   - `next` names a workflow that doesn't exist yet → `::warning::` (its runs would fail after the job succeeds).
 1. `run jobs deploy <job> --image=<image>:<sha> --env-vars-file --set-secrets|--clear-secrets --args='' --command=''` (fails before anything changes if the image wasn't built)
    - then `artifacts docker tags add <image>:<sha> <image>:deployed-<job>` (RUN-05): moves this job's own tag to what it now runs. The tag is per job, so flows sharing an image (cmems `map`, user-tracking `main`) never race on it (a shared tag failed with `ALREADY_EXISTS`) and each live job's digest is kept even when they end on different commits.
-2. `workflows deploy <wf> --source=etl/workflow.yaml --env-vars-file`. `etl-deploy` checks this repo out at its own commit (OIDC `job_workflow_sha`).
+2. `workflows deploy <wf> --source=etl/workflow.yaml --env-vars-file --labels=etl-repo=…,etl-declaration=…,etl-env=…`. The labels (set in full, like the env) are the flow's identity across renames (#33); the env is in them because staging and prod share a project. `etl-deploy` checks this repo out at its own commit (OIDC `job_workflow_sha`).
 3. **Orphans (RUN-04),** right after the workflow, before the schedulers:
    - What counts as an orphan:
      - everything named in `replaces` (flow-level or per instance)
      - schedulers that target this flow's workflow but aren't declared (removed instances)
-     - the flow's own heartbeat metric/policy when it sets `heartbeat: false`
+     - a workflow with this flow's labels but another name (`name`/`flow`/`workflow_name` renamed without `replaces`, or a revert of a cutover), its `JOB_NAME` job and the schedulers that target it (#33). Only workflows deployed with labels are found, so a flow must deploy once on this version before a rename is caught.
+     - the heartbeat metric/policy of every replaced or renamed job, and the flow's own when it sets `heartbeat: false` (they would fire forever)
    - ENABLED orphan schedulers are **paused** before any scheduler is created or updated, so two schedulers never fire, even when a create fails mid-deploy. The cost: a cutover can miss one tick (re-run by hand or wait for the next tick) instead of running twice.
    - All orphans are printed. Nothing is deleted: delete them by hand after prod is verified, then drop the `replaces` entries.
    - The deploy **fails** if a `replaces` name doesn't exist, if a replaced scheduler targets a workflow this flow neither owns nor replaces, or if a `replaces` name is also declared by the flow (in-place adoption needs no `replaces`). That keeps flows independent of deploy order.
-4. `scheduler jobs create|update http`, once per instance.
+4. `scheduler jobs create|update http`, once per instance. A declared scheduler that is live and `PAUSED` stays paused (deploys never resume, the pause may be on purpose) and gets a `::warning::` with the resume command, e.g. after reverting a cutover.
 5. **Heartbeat (ALERT-03):**
    - log metric `etl-heartbeat-<job>`: the job's `Container called exit(0).` lines
    - alert policy of the same name, which fires when the sum is < 1 over the window

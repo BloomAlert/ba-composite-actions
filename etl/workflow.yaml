@@ -4,6 +4,7 @@
 # Input: {"args": [...], "labels": {...}, "chain": bool, "retry": int}, all optional; any other key or a wrong type
 # notifies job_failed and raises before the job runs. "chain": false (default true) skips NEXT_WORKFLOW
 # for this run; "retry": n lowers RETRY_COUNT for this run only (clamped to it; invalid -> ignored and logged).
+# Exit 2 (config, APP-05) is never retried; every other failure is (exit 1 too, until etl-template#47).
 # Manual run:
 #   gcloud workflows run <name> --data='{"args":["--start-date","2026-10-01"],"labels":{"instance":"manual"}}'
 main:
@@ -51,6 +52,7 @@ main:
           - err: null
           - execution: null  # the failed attempt's Execution, if it started
           - job_op: null
+          - tried: 0  # attempts made; the loop variable is local to the loop
 
     - check_types:  # types; also routes a bad key from check_keys (next can't leave a for loop)
         switch:
@@ -128,6 +130,7 @@ main:
             - reset:
                 assign:
                   - err: null
+                  - tried: ${attempt}
             - run_job:
                 try:
                   call: googleapis.run.v2.projects.locations.jobs.run
@@ -156,6 +159,10 @@ main:
                 switch:
                   - condition: ${err == null}
                     next: break
+                  # D6: exit 2 = config, a retry can't fix it: alert now, not RETRY_COUNT x backoff later.
+                  # The Cloud Run message is "Task <x>-task0 failed with exit code: 2 and message: ..."
+                  - condition: '${text.match_regex(default(map.get(err, ["operation", "error", "message"]), ""), "exit code: 2([^0-9]|$)")}'
+                    next: break
             - wait_before_retry:  # only the last attempt notifies (give_up); earlier ones log a WARNING
                 # (the Cloud Run error message carries the exit code: "Task … failed with exit code: 1 …")
                 switch:
@@ -175,7 +182,7 @@ main:
         switch:
           - condition: ${err != null}
             steps:
-              - notify_failure:  # every attempt failed: attempt is max/max (the loop variable is local to it)
+              - notify_failure:  # every attempt failed, or an exit 2 stopped early
                   call: notify
                   args:
                     event_type: job_failed
@@ -183,7 +190,7 @@ main:
                     summary: ${default(map.get(err, "message"), json.encode_to_string(err))}
                     labels: ${labels}
                     extra:
-                      attempt: ${string(max_attempts) + "/" + string(max_attempts)}
+                      attempt: ${string(tried) + "/" + string(max_attempts)}
                       args: ${json.encode_to_string(final_args_list)}
               - reraise:
                   raise: ${err}

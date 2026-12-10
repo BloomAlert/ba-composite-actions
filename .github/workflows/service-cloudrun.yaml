@@ -230,6 +230,32 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      # no silent rollback (#40): refuse when this commit is an ancestor of the one the live revision runs
+      # (re-running an older run); rewritten history or an API error only warns, so nothing blocks for good
+      - name: Rollback guard
+        shell: bash # -eo pipefail: a failed list must fail the step, not read as "no service"
+        env:
+          SERVICE: ${{ github.event.repository.name }}-${{ inputs.environment }}
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          live=$(gcloud run services list --project="$PROJECT" --region="$REGION" --format=json \
+            | jq -r --arg s "$SERVICE" '.[] | select(.metadata.name == $s) | .spec.template.spec.containers[0].image')
+          live=${live##*:}
+          # a new service, or an image not tagged with a commit: nothing to compare
+          [[ "$live" =~ ^[0-9a-f]{40}$ && "$live" != "$GITHUB_SHA" ]] || exit 0
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$live...$GITHUB_SHA" --jq .status || true)
+          case "$status" in
+            ahead) ;;
+            behind) echo "::error::$SERVICE runs $live, newer than $GITHUB_SHA (re-run of an older run?); refusing to roll back. Push a revert commit to roll back."; exit 1 ;;
+            *) echo "::warning::rollback check: $GITHUB_SHA vs live $live is '$status', deploying anyway" ;;
+          esac
+
       - id: deploy
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:

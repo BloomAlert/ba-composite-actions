@@ -75,7 +75,7 @@ def render(example, decl="runtime.yaml", mode="deploy", env="staging", live=None
         vars_.pop(k, None)
     out = tempfile.mkdtemp()
     e = dict(os.environ, VARS_JSON=json.dumps(vars_), SECRETS_JSON=json.dumps(secrets), ENVIRONMENT=env,
-             REPO=REPOS[example], SHA="abc123", CI_DIR="/ci", ETL_OUT=out)
+             REPO=REPOS[example], DECL=f"deploy/{decl}", SHA="abc123", CI_DIR="/ci", ETL_OUT=out)
     r = subprocess.run([sys.executable, os.path.join(HERE, "render.py"), mode, tmp(json.dumps(d)),
                         tmp(json.dumps(live or synthetic_live(env)))], env=e, capture_output=True, text=True)
     r.out = out
@@ -84,6 +84,17 @@ def render(example, decl="runtime.yaml", mode="deploy", env="staging", live=None
 
 def lines(out, prefix):
     return [i for i, line in enumerate(out.splitlines()) if line.startswith(prefix)]
+
+
+def run_stubbed(script, status, **env):
+    """Run a bash snippet with a stub `gh` (prints $STATUS, fails when empty) and a stub `gcloud` (prints $SERVICES, fails when empty)."""
+    with tempfile.TemporaryDirectory() as d:
+        for name, body in (("gh", '[ -n "$STATUS" ] && echo "$STATUS"'), ("gcloud", '[ -n "$SERVICES" ] && echo "$SERVICES"')):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(f"#!/bin/sh\n{body}\n")
+            os.chmod(os.path.join(d, name), 0o755)
+        e = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "STATUS": status, "GITHUB_REPOSITORY": "o/r", **env}
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=e, capture_output=True, text=True)
 
 
 def main():
@@ -328,6 +339,77 @@ def main():
     loop, give_up = yq('[[.. | select(tag == "!!map" and has("attempts")) | .attempts.for.steps[] | keys[0]]]'
                        ' + [[.. | select(tag == "!!map" and has("give_up")) | .give_up.switch[0].steps[] | keys[0]]]', wf_path)
     assert "notify_failure" not in loop and give_up == ["notify_failure", "reraise"], (loop, give_up)
+
+    # #40 rollback guard: refuse unless this commit contains the live job's commit; a newer commit is fine
+    old = "a" * 40
+    live = synthetic_live()
+    live["jobs"].append({"name": "etl-ingestion-stormglass-staging", "image": f"{R}-docker.pkg.dev/x/main:{old}"})
+    g = render("stormglass", live=live).stdout
+    assert lines(g, "rollback=$(gh api") == [i + 1 for i in lines(g, "source ")], g
+    guard = g[g.index("rollback=$(gh api"):g.index("esac\n") + 4]
+    assert f"compare/{old}...abc123" in guard
+    # only a proven rollback (behind) fails; rewritten history or an API error warns and deploys
+    for status, rc, out in (("ahead", 0, ""), ("behind", 1, "::error::"), ("diverged", 0, "::warning::"),
+                            ("", 0, "::warning::")):
+        r = run_stubbed(guard, status)
+        assert r.returncode == rc and out in r.stdout, (status, r.returncode, r.stdout, r.stderr)
+    live["jobs"][-1]["image"] = f"{R}-docker.pkg.dev/x/main:abc123"  # same commit (re-run of this run): no guard
+    assert 'gh api' not in render("stormglass", live=live).stdout
+    assert 'gh api' not in sg  # new job, or a legacy tag that isn't a commit: nothing to compare
+    svc_guard = yq('.jobs.deploy.steps[] | select(.name == "Rollback guard") | .run',
+                   os.path.join(ROOT, ".github", "workflows", "service-cloudrun.yaml"))
+    svc = lambda image: json.dumps([{"metadata": {"name": "other-prod"}, "spec": {"template": {"spec": {
+        "containers": [{"image": f"r/x:{'c' * 40}"}]}}}}, {"metadata": {"name": "svc-prod"}, "spec": {
+        "template": {"spec": {"containers": [{"image": image}]}}}}])
+    for services, status, rc in ((svc(f"r/svc:{old}"), "ahead", 0), (svc(f"r/svc:{old}"), "behind", 1),
+                                 (svc(f"r/svc:{old}"), "", 0), (svc(f"r/svc:{'b' * 40}"), "behind", 0),
+                                 (svc("r/svc:version_1"), "", 0), ("[]", "", 0), ("", "", 1)):  # list error fails
+        r = run_stubbed(svc_guard, status, SERVICES=services, SERVICE="svc-prod", GITHUB_SHA="b" * 40)
+        assert r.returncode == rc, (services, status, r.returncode, r.stdout, r.stderr)
+
+    # #41 / D6: exit 2 (config) stops the retry loop; every other exit code still retries
+    conds = yq('[.. | select(tag == "!!map" and has("succeeded")) | .succeeded.switch[] | [.condition, .next]]', wf_path)
+    assert conds[0] == ["${err == null}", "break"] and conds[1][1] == "break" and len(conds) == 2, conds
+    pattern = re.search(r'"(exit code: 2[^"]*)"', conds[1][0])[1]  # RE2 and Python agree on this subset
+    msg = "Task etl-x-staging-xpxkj-task0 failed with exit code: {} and message: The container exited with an error."
+    assert [c for c in (0, 1, 2, 3, 20, 21, 12) if re.search(pattern, msg.format(c))] == [2], pattern
+    assert 'map.get(err, ["operation", "error", "message"])' in conds[1][0]  # where the real OperationError has it
+    attempt = yq('.. | select(tag == "!!map" and has("notify_failure")) | .notify_failure.args.extra.attempt', wf_path)
+    assert attempt == '${string(tried) + "/" + string(max_attempts)}', attempt
+
+    # #33: a flow renamed without `replaces` (or a revert) finds its old workflow by label and pauses its scheduler
+    labels = {"etl-repo": "etl-ingestion-ews-gcp", "etl-declaration": "deploy_runtime_yaml", "etl-env": "staging"}
+    assert "--labels=etl-repo=etl-ingestion-ews-gcp,etl-declaration=deploy_runtime_yaml,etl-env=staging" in ews
+    live = synthetic_live()
+    live["workflows"].append({"name": "ews-old-staging", "labels": {**labels, "other": "x"}, "job": "ews-old-job-staging"})
+    live["workflows"].append({"name": "ews-old-prod", "labels": {**labels, "etl-env": "prod"}, "job": "ews-old-job-prod"})
+    live["jobs"] += [{"name": "ews-old-job-staging"}, {"name": "ews-old-job-prod"}]
+    live["schedulers"] += [{"name": "ews-old-sched-staging", "state": "ENABLED", "uri": wf_uri("ews-old-staging")},
+                           {"name": "ews-old-sched-prod", "state": "ENABLED", "uri": wf_uri("ews-old-prod")}]
+    live["metrics"].append({"name": "etl-heartbeat-ews-old-job-staging"})
+    live["policies"].append({"name": "p/1", "displayName": "etl-heartbeat-ews-old-job-staging"})
+    rn = render("ews", live=live).stdout
+    assert " 1 pause, 5 orphans" in rn and lines(rn, "gcloud scheduler jobs pause ews-old-sched-staging "), rn
+    for o in ("workflows/ews-old-staging", "jobs/ews-old-job-staging", "metrics/etl-heartbeat-ews-old-job-staging",
+              "policies/etl-heartbeat-ews-old-job-staging"):
+        assert f"echo '  {o}'" in rn, o
+    assert "-prod" not in rn, "staging plan must not touch prod (shared project)"
+    assert "UNDECLARED schedulers/ews-old-sched-staging ENABLED" in render("ews", mode="drift", live=live).stdout
+
+    # replaced jobs' heartbeat metric/policy are orphans too (they'd fire forever)
+    live = synthetic_live()
+    live["metrics"].append({"name": "etl-heartbeat-etl-stormglass-ingestion-wh-01-staging"})
+    assert "echo '  metrics/etl-heartbeat-etl-stormglass-ingestion-wh-01-staging'" in render("stormglass", live=live).stdout
+
+    # a declared scheduler left PAUSED (e.g. a revert) is warned about, never resumed
+    live = synthetic_live()
+    live["schedulers"][0]["state"] = "PAUSED"  # schedule-ews-ingestion-staging, declared by ews
+    pw = render("ews", live=live).stdout
+    assert "::warning::scheduler schedule-ews-ingestion-staging is PAUSED" in pw and "jobs resume" in pw, pw
+    assert not lines(pw, "gcloud scheduler jobs resume") and "is PAUSED" not in ews
+    # a missing `next` workflow is warned about at render time
+    assert "::warning::next workflow etl-ingestion-cmems-timeseries-staging does not exist" in lg.stdout
+    assert "::warning::next workflow" not in ews
     print("ok")
 
 
