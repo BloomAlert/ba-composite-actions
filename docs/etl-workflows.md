@@ -8,7 +8,7 @@
   - stormglass: collapses 11 instances
   - cmems maps: two resource tiers plus `next`
 - This repo is public, so nothing environment-specific lives in it.
-- **Unsupported:** private package indexes at build time, e.g. bloompy from a GAR `index_url`. No fleet ETL uses one.
+- bloompy (Artifact Registry) can be installed at build time: see [bloompy at build time](#bloompy-at-build-time).
 
 ## Inputs
 
@@ -48,6 +48,48 @@ Callers pass `secrets: inherit`. Each name below is looked up in vars, then in s
   - `secrets.env`
   
   The plan holds names, flags and `"$S_<NAME>"` references only, in dry runs too.
+
+## bloompy at build time
+
+`etl-build` passes its WIF credentials file (short-lived, no JSON key) as the BuildKit secret `gar_service_account`, the same name `service-cloudrun` uses. A Dockerfile that doesn't mount it ignores it, so nothing changes for repos without bloompy. The build SA (`GCP_ARTIFACT_REGISTRY_WRITER_SA`) needs `roles/artifactregistry.reader` on the `bloompy` repository (IAM table below).
+
+`pyproject.toml` (the same block as ba-ms-template):
+
+```toml
+[tool.uv]
+keyring-provider = "subprocess"
+exclude-newer = "7 days"
+# Artifact Registry serves no upload date, so the 7-day window (PKG-10) would drop
+# every bloompy version. bloompy is ours (released by its CODEOWNER): exempt it.
+exclude-newer-package = { bloompy = false }
+
+[[tool.uv.index]]
+name = "private-registry"
+url = "https://oauth2accesstoken@us-west2-python.pkg.dev/ba-basic/bloompy/simple/"
+# Only bloompy is looked up here. Without this, uv asks GAR for every package first.
+explicit = true
+
+[tool.uv.sources]
+# PyPI has an unrelated "bloompy" (dependency confusion): always take it from GAR.
+bloompy = { index = "private-registry" }
+```
+
+Dockerfile builder stage, replacing the plain `uv sync`:
+
+```dockerfile
+# bloompy comes from Artifact Registry through keyring (pyproject [tool.uv]).
+RUN uv tool install keyring==25.7.0 --with keyrings.google-artifactregistry-auth==1.1.2
+
+# The GAR credentials exist only during this RUN (a secret mount, never a layer).
+RUN --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=secret,id=gar_service_account,required=true \
+    GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gar_service_account PATH="/root/.local/bin:$PATH" \
+    uv sync --locked --no-dev --no-install-project
+```
+
+- Repeat this in every Dockerfile of the repo that installs bloompy.
+- Locally: `uv tool install keyring --with keyrings.google-artifactregistry-auth` and `gcloud auth application-default login`, then `uv lock` as usual; for `docker build`, add `--secret id=gar_service_account,src=$HOME/.config/gcloud/application_default_credentials.json`.
+- Not covered here: the repo's PR checks and Dependabot also need GAR access (an auth step for tests, a `registries:` block in `dependabot.yml`, see [service-cloudrun.md](service-cloudrun.md)).
 
 ## Declaration (RUN-03)
 
@@ -240,5 +282,5 @@ etl-template is private, so the job reads it with a GitHub App token. The App is
 | deploy | `roles/artifactregistry.writer` on `<repo>-<env>` (`tags add` needs `artifactregistry.tags.create`/`.update`), `roles/run.developer`, `roles/workflows.editor`, `roles/cloudscheduler.admin` (pause included), `roles/logging.configWriter`, `roles/monitoring.alertPolicyEditor`, `roles/monitoring.snoozeEditor` (first-window heartbeat snooze), `roles/iam.serviceAccountUser` on the job, workflow and scheduler SAs. Possibly also `roles/monitoring.notificationChannelViewer`, if attaching the channel needs `notificationChannels.get` |
 | drift (read-only) | `roles/run.viewer`, `roles/workflows.viewer`, `roles/cloudscheduler.viewer`, `roles/logging.viewer` (metrics list), `roles/monitoring.viewer` |
 | workflow | what it has today (`run.jobs.runWithOverrides`, `run.invoker` on ba-ops-notify), plus `roles/run.viewer` (`tasks.list` for the exit code), `roles/workflows.invoker` (`next`) and `roles/logging.viewer` (`logEntries.list` for the cause) |
-| build | `roles/artifactregistry.writer`, plus `artifactregistry.repositories.create` and `.update` (set the policy at creation; `repoAdmin` lacks `update`) |
+| build | `roles/artifactregistry.writer`, plus `artifactregistry.repositories.create` and `.update` (set the policy at creation; `repoAdmin` lacks `update`); `roles/artifactregistry.reader` on the `bloompy` repository for repos that install bloompy |
 | `ar_cleanup.py` operator | `roles/artifactregistry.reader` + `roles/run.viewer` for the dry run; `roles/artifactregistry.admin` to `--apply` |
