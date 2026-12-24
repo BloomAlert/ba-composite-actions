@@ -7,7 +7,7 @@
 | `pull_request` | `test` (ruff check, ruff format --check, pyrefly check if configured, pytest; all blocking), then `build` without push |
 | `push` / `workflow_dispatch` on `staging` or `prod` | `test` → `build` (push `:<github.sha>`) → `deploy` |
 
-- Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_READER_SA` (test, and build on `pull_request`; read-only on bloompy), `GCP_ARTIFACT_REGISTRY_WRITER_SA` (build on push) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key. A caller that lists its secrets (instead of `inherit`) must add `GCP_ARTIFACT_REGISTRY_READER_SA`; without it, test and PR build fall back to the writer SA.
+- Auth is WIF only: org secrets `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_ARTIFACT_REGISTRY_READER_SA` (test, and build on `pull_request`; read-only on bloompy), `GCP_ARTIFACT_REGISTRY_WRITER_SA` (build on push) and `GCP_DEPLOY_SERVICE_ACCOUNT` (deploy). No JSON key. `GCP_ARTIFACT_REGISTRY_READER_SA` is required since v2.4.0 (ba-infra#86): a caller that lists its secrets (instead of `inherit`) must pass it. `test` always uses it and `build` uses it on `pull_request`; neither falls back to the writer SA, so the workflow never asks for the deploy SA on a PR. This is only step 1 of ba-infra#86, see Known gaps. The secret exists in both the org Actions and the org Dependabot stores (Dependabot's, added 2026-12-24, is the read-only `dependabot-bloompy-reader@`, which the Dependabot `GCP_ARTIFACT_REGISTRY_WRITER_SA` also holds, so Dependabot PRs authenticate read-only).
 - bloompy: the test job uses keyring with the WIF credentials. The build passes the WIF credentials file as the BuildKit secret `gar_service_account`, so existing Dockerfiles that `cp /run/secrets/gar_service_account` work unchanged.
 - `test` first fails if any `uv.lock` containing bloompy does not take it from `https://us-west2-python.pkg.dev/ba-basic/bloompy/simple/` with sha256 hashes, or its `pyproject.toml` lacks `[tool.uv.sources] bloompy = { index = "private-registry" }` (PyPI has an unrelated `bloompy`; dependency-confusion guard).
 - The AR repo, the image and the Cloud Run service are all named `<repo>-<environment>`.
@@ -50,7 +50,7 @@ Tests run with no app env file or secrets. A repo whose config needs values at i
 
 ## Known gaps
 
-- Dependabot PRs get no secrets, so `test` fails at auth (ba-infra#44).
+- PR jobs still have `id-token: write`, and `cicd-github-actions@` trusts any job of a bound repo (repo-scoped WIF binding, no ref condition). So PR code or a malicious dependency can still mint an OIDC token and impersonate the deploy SA. Closing that needs the ref-scoped binding and cutover (ba-infra#86 steps 2-4).
 - Dependabot uv updates fail with 401 on the bloompy index (design below, not built).
 
 ### Design: Dependabot uv updates with bloompy

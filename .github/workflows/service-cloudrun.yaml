@@ -32,8 +32,8 @@ on:
       GCP_ARTIFACT_REGISTRY_WRITER_SA:
         required: true
       GCP_ARTIFACT_REGISTRY_READER_SA:
-        description: Read-only SA (bloompy) for test and PR build; until callers pass it, the writer SA is used
-        required: false
+        description: Read-only SA (bloompy) for test and PR build; never falls back to the writer (ba-infra#86)
+        required: true
       GCP_DEPLOY_SERVICE_ACCOUNT:
         required: true
 
@@ -103,7 +103,7 @@ jobs:
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_ARTIFACT_REGISTRY_READER_SA || secrets.GCP_ARTIFACT_REGISTRY_WRITER_SA }}
+          service_account: ${{ secrets.GCP_ARTIFACT_REGISTRY_READER_SA }}
 
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
@@ -164,12 +164,13 @@ jobs:
           NAME="${GITHUB_REPOSITORY#*/}-${ENVIRONMENT}"
           echo "image=${REGION}-docker.pkg.dev/${PROJECT}/${NAME}/${NAME}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
-      # PR builds push nothing, so they get the read-only SA; pushes need the writer
+      # PR builds push nothing, so they get the read-only SA; pushes need the writer.
+      # The secret name is picked, not the value, so an empty READER can't fall back to WRITER (ba-infra#86).
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ github.event_name == 'pull_request' && secrets.GCP_ARTIFACT_REGISTRY_READER_SA || secrets.GCP_ARTIFACT_REGISTRY_WRITER_SA }}
+          service_account: ${{ secrets[github.event_name == 'pull_request' && 'GCP_ARTIFACT_REGISTRY_READER_SA' || 'GCP_ARTIFACT_REGISTRY_WRITER_SA'] }}
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
