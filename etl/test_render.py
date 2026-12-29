@@ -158,6 +158,11 @@ def main():
     assert "echo '  schedulers/etl-ingestion-stormglass-old-01-staging'" in sg  # owned by target
     assert "-prod" not in sg.replace("--project", ""), "staging plan must not touch prod"
     assert '\\"args\\": [\\"--ts-id\\", \\"WH-01\\"]' in sg and '"labels": {"instance": "wh-01"}' in sg
+    assert '\\"chain\\"' not in sg  # default: the body is unchanged
+    nochain = render("stormglass", patch=lambda d: d["instances"][0].update(chain=False))
+    assert nochain.stdout.count('\\"chain\\": false') == 1, nochain.stderr  # only that instance skips `next`
+    bad = render("stormglass", patch=lambda d: d["instances"][0].update(chain="false"))
+    assert bad.returncode != 0 and "chain must be true or false" in bad.stderr, bad.stderr
 
     assert "--clear-secrets" in sg  # no `secrets:` -> the job keeps no stale secret refs
     assert all(" --args='' --command='' " in ln for out in (ews, sg)
