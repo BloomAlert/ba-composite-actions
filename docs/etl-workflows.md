@@ -125,6 +125,7 @@ instances:                    # one Scheduler each; name = [a-z0-9-], also the `
   - name: chl-02
     schedule: "15 8 * * *"
     args: [--ts-id, CHL-02, --publish-arrival, --source, nrt]
+    chain: false              # optional (default true): this instance's runs never start `next`
     replaces:                 # RUN-04: exact old resources this instance supersedes ({env} substituted)
       - etl-map-ingestion-chl-02-{env}
       - workflow-map-ingestion-chl-02-{env}

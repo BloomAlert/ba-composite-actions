@@ -131,6 +131,8 @@ def plan(decl, env, repo, decl_path, sha, ci_dir, vars_, secrets, live, mode):
     for inst in decl["instances"]:
         if not NAME_RE.match(inst["name"]):
             die(f"instance name {inst['name']!r} must be lowercase [a-z0-9-] (label + RUN-02)")
+        if type(inst.get("chain", True)) is not bool:  # the workflow would reject every run
+            die(f"instance {inst['name']}: chain must be true or false, got {inst['chain']!r}")
         sched = sched_tpl.replace("{instance}", inst["name"]) + f"-{env}"
         if sched in declared["schedulers"]:
             die(f"scheduler {sched} declared twice (scheduler_name needs {{instance}} with >1 instance)")
@@ -255,7 +257,8 @@ def plan(decl, env, repo, decl_path, sha, ci_dir, vars_, secrets, live, mode):
     for inst, sched in schedulers:
         labels = {"instance": inst["name"], **({"flow": flow} if flow else {})}
         body = json.dumps({
-            "argument": json.dumps({"args": [str(a) for a in inst.get("args", [])], "labels": labels}),
+            "argument": json.dumps({"args": [str(a) for a in inst.get("args", [])], "labels": labels,
+                                    **({} if inst.get("chain", True) else {"chain": False})}),
             "labels": labels,
         })
         tz = inst.get("time_zone") or decl.get("time_zone") or die("time_zone is required")
